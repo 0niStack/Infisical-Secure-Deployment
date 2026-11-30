@@ -3,6 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 set -a; . ./.env; set +a
+mkdir -p traefik/dynamic        # <-- add this line
 F=traefik/dynamic/infisical.yml
 
 cat > "$F" <<YML
