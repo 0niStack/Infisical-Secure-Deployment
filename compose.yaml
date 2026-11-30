@@ -1,0 +1,97 @@
+# Infisical + Traefik on Podman (podman-compose)
+# TLS mode is chosen in .env (TLS_MODE=selfsigned | letsencrypt) - the Makefile
+# adds compose.letsencrypt.yaml automatically when needed.
+name: infisical
+
+services:
+  traefik:
+    image: docker.io/library/traefik:v3.2
+    container_name: infisical-traefik
+    restart: unless-stopped
+    command:
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=true
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.web.http.redirections.entrypoint.to=:${HTTPS_PORT:-443}
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --log.level=INFO
+      - --accesslog=true
+      - --ping=true
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./traefik/dynamic:/etc/traefik/dynamic:ro,Z
+      - ./certs:/certs:ro,Z
+    networks: [infisical]
+    depends_on: [infisical]
+
+  infisical:
+    image: docker.io/infisical/infisical:${INFISICAL_VERSION:-latest-postgres}
+    container_name: infisical-backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      AUTH_SECRET: ${AUTH_SECRET}
+      DB_CONNECTION_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379
+      SITE_URL: ${SITE_URL}
+      TELEMETRY_ENABLED: "false"
+    networks: [infisical]
+
+  # One-shot DB migration (run by `make up` before the backend starts)
+  db-migration:
+    image: docker.io/infisical/infisical:${INFISICAL_VERSION:-latest-postgres}
+    container_name: infisical-db-migration
+    profiles: [migrate]
+    command: npm run migration:latest
+    environment:
+      DB_CONNECTION_URI: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
+      REDIS_URL: redis://redis:6379
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY}
+      AUTH_SECRET: ${AUTH_SECRET}
+    networks: [infisical]
+
+  db:
+    image: docker.io/library/postgres:14-alpine
+    container_name: infisical-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [infisical]
+
+  redis:
+    image: docker.io/library/redis:7-alpine
+    container_name: infisical-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [infisical]
+
+networks:
+  infisical:
+
+volumes:
+  pg_data:
+  redis_data:
